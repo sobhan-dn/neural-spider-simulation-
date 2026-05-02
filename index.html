@@ -1,0 +1,1465 @@
+<!DOCTYPE html>
+<html lang="fa">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
+<title>Ultra Advanced Blue Spider Neural Hunt</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: #020407;
+    touch-action: none;
+    overscroll-behavior: none;
+    font-family: Arial, sans-serif;
+  }
+
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+    background:
+      radial-gradient(circle at 50% 42%, #0a1420 0%, #04080e 45%, #010203 100%);
+  }
+
+  .hud {
+    position: fixed;
+    top: 12px;
+    left: 12px;
+    z-index: 20;
+    color: #dce7ef;
+    background: rgba(6, 11, 18, 0.74);
+    border: 1px solid rgba(160, 190, 220, 0.25);
+    border-radius: 15px;
+    padding: 12px 14px;
+    font-size: 12px;
+    line-height: 1.75;
+    user-select: none;
+    backdrop-filter: blur(8px);
+    max-width: 340px;
+    box-shadow: 0 0 30px rgba(0, 120, 255, 0.08);
+  }
+
+  .hud b { color: #ffffff; }
+  .blue { color: #8ed1ff; }
+  .red { color: #ff8888; }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+
+<div class="hud">
+  <div><b>Ultra Blue Spider Hunt</b> 🕷️💙</div>
+  <div><b class="blue">درگ/لمس:</b> تار بکش</div>
+  <div><b class="red">طعمه قرمز:</b> در تار گیر می‌کند</div>
+  <div><b>عنکبوت آبی:</b> طعمه‌ی گیر افتاده را زودتر شکار می‌کند</div>
+  <div><b>دو بار لمس سریع:</b> پاک کردن تارهای دستی</div>
+</div>
+
+<script>
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+
+let W = 0, H = 0, DPR = 1;
+const TAU = Math.PI * 2;
+
+const neurons = [];
+const edges = [];
+const pulses = [];
+const preys = [];
+const particles = [];
+const ripples = [];
+const userSilks = [];
+const spiderSilks = [];
+const stars = [];
+const atmosphere = [];
+let spider = null;
+let lastTime = performance.now();
+let lastTapTime = 0;
+
+const pointers = new Map();
+
+function rand(a, b) { return a + Math.random() * (b - a); }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function ease(t) { return t * t * (3 - 2 * t); }
+function dist(x1, y1, x2, y2) { return Math.hypot(x2 - x1, y2 - y1); }
+
+function rotate(x, y, a) {
+  const c = Math.cos(a), s = Math.sin(a);
+  return { x: x * c - y * s, y: x * s + y * c };
+}
+
+function segmentDistance(px, py, x1, y1, x2, y2) {
+  const vx = x2 - x1, vy = y2 - y1;
+  const wx = px - x1, wy = py - y1;
+  const c1 = vx * wx + vy * wy;
+  const c2 = vx * vx + vy * vy;
+  let t = c2 === 0 ? 0 : c1 / c2;
+  t = clamp(t, 0, 1);
+  const qx = x1 + vx * t;
+  const qy = y1 + vy * t;
+  return { d: dist(px, py, qx, qy), x: qx, y: qy, t };
+}
+
+function nearestNeuron(x, y, maxD = Infinity) {
+  let best = null, bd = maxD;
+  for (const n of neurons) {
+    const d = dist(x, y, n.x, n.y);
+    if (d < bd) {
+      bd = d;
+      best = n;
+    }
+  }
+  return best;
+}
+
+function connectedNeighbors(node) {
+  const out = [];
+  for (const e of edges) {
+    if (e.a === node) out.push(e.b);
+    else if (e.b === node) out.push(e.a);
+  }
+  return out;
+}
+
+function addEdge(a, b, longEdge = false) {
+  if (!a || !b || a === b) return;
+  for (const e of edges) {
+    if ((e.a === a && e.b === b) || (e.a === b && e.b === a)) return;
+  }
+  edges.push({
+    a, b, longEdge,
+    width: longEdge ? rand(0.45, 0.95) : rand(0.85, 1.75),
+    curve: rand(-35, 35),
+    phase: rand(0, TAU),
+    dash: Math.random() < 0.18
+  });
+}
+
+class Star {
+  constructor() {
+    this.reset(true);
+  }
+  reset(first=false) {
+    this.x = rand(0, W);
+    this.y = rand(0, H);
+    this.z = rand(0.25, 1.15);
+    this.r = rand(0.6, 2.2) * this.z;
+    this.vx = rand(-2, 2) * this.z;
+    this.vy = rand(3, 10) * this.z;
+    if (first) this.y = rand(0, H);
+  }
+  update(dt) {
+    this.x += this.vx * dt * 12;
+    this.y += this.vy * dt * 12;
+    if (this.y > H + 20 || this.x < -20 || this.x > W + 20) this.reset();
+  }
+  draw() {
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, TAU);
+    ctx.fillStyle = `rgba(150, 190, 230, ${0.08 + this.z * 0.14})`;
+    ctx.fill();
+  }
+}
+
+class AtmosphereBlob {
+  constructor() { this.reset(); }
+  reset() {
+    this.x = rand(0, W);
+    this.y = rand(0, H);
+    this.r = rand(120, 320);
+    this.phase = rand(0, TAU);
+    this.speed = rand(0.05, 0.18);
+    this.alpha = rand(0.02, 0.05);
+  }
+  update(t) {
+    const tt = t * 0.001;
+    this.x += Math.sin(tt * this.speed + this.phase) * 0.08;
+    this.y += Math.cos(tt * this.speed * 1.1 + this.phase) * 0.08;
+  }
+  draw() {
+    const g = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, this.r);
+    g.addColorStop(0, `rgba(20, 80, 160, ${this.alpha})`);
+    g.addColorStop(0.55, `rgba(12, 40, 100, ${this.alpha * 0.55})`);
+    g.addColorStop(1, `rgba(0, 0, 0, 0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, TAU);
+    ctx.fill();
+  }
+}
+
+class Neuron {
+  constructor(x, y, id, i, j) {
+    this.baseX = x;
+    this.baseY = y;
+    this.x = x;
+    this.y = y;
+    this.id = id;
+    this.i = i;
+    this.j = j;
+    this.r = rand(4.2, 7.7);
+    this.kind = Math.random();
+
+    this.p1 = rand(0, TAU);
+    this.p2 = rand(0, TAU);
+    this.p3 = rand(0, TAU);
+
+    this.a1 = rand(18, 42);
+    this.a2 = rand(9, 26);
+    this.a3 = rand(4, 12);
+
+    this.s1 = rand(0.8, 2.0);
+    this.s2 = rand(1.3, 3.1);
+    this.s3 = rand(2.6, 6.2);
+
+    this.pushX = 0;
+    this.pushY = 0;
+    this.orbitCount = Math.random() < 0.28 ? Math.floor(rand(1, 4)) : 0;
+  }
+
+  update(t, dt) {
+    const sec = t * 0.001;
+
+    let ox =
+      Math.sin(sec * this.s1 + this.p1) * this.a1 +
+      Math.cos(sec * this.s2 + this.p2) * this.a2 * 0.66 +
+      Math.sin(sec * this.s3 + this.p3) * this.a3;
+
+    let oy =
+      Math.cos(sec * this.s1 * 1.14 + this.p2) * this.a1 * 0.72 +
+      Math.sin(sec * this.s2 * 1.22 + this.p1) * this.a2 +
+      Math.cos(sec * this.s3 * 1.38 + this.p3) * this.a3;
+
+    ox += Math.sin(sec * 1.02 + this.j * 0.52) * 8;
+    oy += Math.cos(sec * 1.15 + this.i * 0.46) * 8;
+
+    this.pushX *= Math.pow(0.90, dt * 60);
+    this.pushY *= Math.pow(0.90, dt * 60);
+
+    this.x = this.baseX + ox + this.pushX;
+    this.y = this.baseY + oy + this.pushY;
+  }
+
+  draw(t) {
+    let fill = "#13242d";
+    let stroke = "#8faab5";
+    if (this.kind > 0.72) {
+      fill = "#1b3039";
+      stroke = "#c1ced4";
+    } else if (this.kind < 0.25) {
+      fill = "#0e1921";
+      stroke = "#708f9d";
+    }
+
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r + 2.2, 0, TAU);
+    ctx.fillStyle = "#050b10";
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, TAU);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.35;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(this.x - this.r * 0.22, this.y - this.r * 0.20, this.r * 0.28, 0, TAU);
+    ctx.fillStyle = "#d4e0e4";
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(this.x + this.r * 0.16, this.y + this.r * 0.15, this.r * 0.16, 0, TAU);
+    ctx.fillStyle = "#405966";
+    ctx.fill();
+
+    if (this.orbitCount) {
+      const tt = t * 0.001;
+      for (let k = 0; k < this.orbitCount; k++) {
+        const ang = tt * (0.8 + k * 0.22) + this.p1 + k * 2.1;
+        const rr = this.r + 5 + k * 4;
+        const ox = this.x + Math.cos(ang) * rr;
+        const oy = this.y + Math.sin(ang) * rr;
+        ctx.beginPath();
+        ctx.arc(ox, oy, 1.3 + k * 0.15, 0, TAU);
+        ctx.fillStyle = "rgba(165, 195, 215, 0.55)";
+        ctx.fill();
+      }
+    }
+  }
+}
+
+function edgeControl(e, t) {
+  const mx = (e.a.x + e.b.x) * 0.5;
+  const my = (e.a.y + e.b.y) * 0.5;
+  const dx = e.b.x - e.a.x;
+  const dy = e.b.y - e.a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const wave = Math.sin(t * 0.0016 + e.phase) * 7.8;
+  return {
+    x: mx + nx * (e.curve + wave),
+    y: my + ny * (e.curve + wave)
+  };
+}
+
+function quadPoint(a, c, b, u) {
+  const v = 1 - u;
+  return {
+    x: v * v * a.x + 2 * v * u * c.x + u * u * b.x,
+    y: v * v * a.y + 2 * v * u * c.y + u * u * b.y
+  };
+}
+
+class Pulse {
+  constructor(edge) {
+    this.edge = edge;
+    this.u = Math.random() < 0.5 ? 0 : 1;
+    this.dir = this.u === 0 ? 1 : -1;
+    this.speed = rand(0.0022, 0.008);
+    this.size = rand(1.7, 3.2);
+    this.life = 1;
+  }
+
+  update() {
+    this.u += this.speed * this.dir;
+    if (this.u < 0 || this.u > 1) this.life = 0;
+  }
+
+  draw(t) {
+    const c = edgeControl(this.edge, t);
+    const p = quadPoint(this.edge.a, c, this.edge.b, this.u);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, this.size, 0, TAU);
+    ctx.fillStyle = "#d8e6ea";
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, this.size * 0.42, 0, TAU);
+    ctx.fillStyle = "#223944";
+    ctx.fill();
+  }
+}
+
+class UserSilk {
+  constructor(x1, y1, x2, y2, strength = 1) {
+    this.x1 = x1; this.y1 = y1;
+    this.x2 = x2; this.y2 = y2;
+    this.strength = strength;
+    this.age = 0;
+    this.phase = rand(0, TAU);
+
+    this.a1 = nearestNeuron(x1, y1, 45);
+    this.a2 = nearestNeuron(x2, y2, 45);
+
+    if (this.a1) { this.ox1 = x1 - this.a1.x; this.oy1 = y1 - this.a1.y; }
+    if (this.a2) { this.ox2 = x2 - this.a2.x; this.oy2 = y2 - this.a2.y; }
+  }
+
+  update(dt) {
+    this.age += dt;
+    if (this.a1) { this.x1 = this.a1.x + this.ox1 * 0.2; this.y1 = this.a1.y + this.oy1 * 0.2; }
+    if (this.a2) { this.x2 = this.a2.x + this.ox2 * 0.2; this.y2 = this.a2.y + this.oy2 * 0.2; }
+  }
+
+  draw(t) {
+    const dx = this.x2 - this.x1, dy = this.y2 - this.y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len, ny = dx / len;
+    const wave = Math.sin(t * 0.006 + this.phase) * 4.8;
+    const sag = Math.min(18, len * 0.036);
+    const cx = (this.x1 + this.x2) * 0.5 + nx * wave;
+    const cy = (this.y1 + this.y2) * 0.5 + ny * wave + sag;
+
+    ctx.beginPath();
+    ctx.moveTo(this.x1, this.y1);
+    ctx.quadraticCurveTo(cx, cy, this.x2, this.y2);
+    ctx.strokeStyle = "rgba(235, 245, 252, 0.8)";
+    ctx.lineWidth = 1.2 + this.strength * 0.42;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(this.x1, this.y1);
+    ctx.quadraticCurveTo(cx + nx * 2, cy + ny * 2, this.x2, this.y2);
+    ctx.strokeStyle = "rgba(120, 150, 165, 0.32)";
+    ctx.lineWidth = 0.7;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(this.x1, this.y1, 2.1, 0, TAU);
+    ctx.arc(this.x2, this.y2, 2.1, 0, TAU);
+    ctx.fillStyle = "rgba(235, 245, 248, 0.75)";
+    ctx.fill();
+  }
+
+  distanceTo(x, y) {
+    return segmentDistance(x, y, this.x1, this.y1, this.x2, this.y2);
+  }
+}
+
+class SpiderSilk {
+  constructor(x1, y1, x2, y2, life = 0.48, blue = true) {
+    this.x1 = x1; this.y1 = y1;
+    this.x2 = x2; this.y2 = y2;
+    this.life = life;
+    this.maxLife = life;
+    this.phase = rand(0, TAU);
+    this.blue = blue;
+  }
+
+  update(dt) {
+    this.life -= dt;
+  }
+
+  draw(t) {
+    const a = clamp(this.life / this.maxLife, 0, 1);
+    const mx = (this.x1 + this.x2) * 0.5;
+    const my = (this.y1 + this.y2) * 0.5;
+    const dx = this.x2 - this.x1, dy = this.y2 - this.y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len, ny = dx / len;
+
+    const cx = mx + nx * Math.sin(t * 0.02 + this.phase) * 12;
+    const cy = my + ny * Math.sin(t * 0.02 + this.phase) * 12;
+
+    ctx.beginPath();
+    ctx.moveTo(this.x1, this.y1);
+    ctx.quadraticCurveTo(cx, cy, this.x2, this.y2);
+    ctx.strokeStyle = this.blue
+      ? `rgba(115, 205, 255, ${0.45 * a})`
+      : `rgba(230, 242, 248, ${0.52 * a})`;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+}
+
+class Particle {
+  constructor(x, y, color = "red") {
+    this.x = x; this.y = y;
+    this.vx = rand(-130, 130);
+    this.vy = rand(-130, 130);
+    this.life = rand(0.35, 1.0);
+    this.maxLife = this.life;
+    this.r = rand(1.5, 4.8);
+    this.color = color;
+  }
+
+  update(dt) {
+    this.life -= dt;
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.vx *= Math.pow(0.955, dt * 60);
+    this.vy *= Math.pow(0.955, dt * 60);
+  }
+
+  draw() {
+    const a = clamp(this.life / this.maxLife, 0, 1);
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r * a, 0, TAU);
+
+    if (this.color === "red") {
+      ctx.fillStyle = `rgba(255, 35, 35, ${0.8 * a})`;
+    } else if (this.color === "white") {
+      ctx.fillStyle = `rgba(235, 245, 250, ${0.58 * a})`;
+    } else if (this.color === "blue") {
+      ctx.fillStyle = `rgba(80, 195, 255, ${0.7 * a})`;
+    } else {
+      ctx.fillStyle = `rgba(150, 180, 190, ${0.46 * a})`;
+    }
+    ctx.fill();
+  }
+}
+
+class Ripple {
+  constructor(x, y, color="white") {
+    this.x = x; this.y = y;
+    this.r = 4;
+    this.life = 0.48;
+    this.maxLife = this.life;
+    this.color = color;
+  }
+
+  update(dt) {
+    this.life -= dt;
+    this.r += 130 * dt;
+  }
+
+  draw() {
+    const a = clamp(this.life / this.maxLife, 0, 1);
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, TAU);
+    const stroke = this.color === "blue"
+      ? `rgba(90, 200, 255, ${0.34 * a})`
+      : `rgba(220, 235, 240, ${0.28 * a})`;
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+  }
+}
+
+class Prey {
+  constructor() { this.spawn(); }
+
+  spawn() {
+    this.currentNode = neurons[Math.floor(Math.random() * neurons.length)];
+    const ns = connectedNeighbors(this.currentNode);
+    this.nextNode = ns.length ? ns[Math.floor(Math.random() * ns.length)] : this.currentNode;
+    this.prevNode = null;
+
+    this.progress = Math.random();
+    this.speed = rand(55, 108);
+    this.size = rand(5.8, 8.8);
+    this.phase = rand(0, TAU);
+    this.x = this.currentNode.x;
+    this.y = this.currentNode.y;
+    this.trapped = false;
+    this.trapX = 0;
+    this.trapY = 0;
+    this.trapPower = 0;
+    this.fear = rand(0.85, 1.5);
+  }
+
+  chooseNext() {
+    const ns = connectedNeighbors(this.currentNode);
+    if (!ns.length) return this.currentNode;
+
+    let options = ns.filter(n => n !== this.prevNode);
+    if (!options.length) options = ns;
+
+    if (spider && dist(this.x, this.y, spider.x, spider.y) < 240) {
+      let best = options[0];
+      let bestScore = -Infinity;
+
+      for (const n of options) {
+        const away = dist(n.x, n.y, spider.x, spider.y);
+        const random = rand(-25, 25);
+        const score = away * this.fear + random;
+        if (score > bestScore) {
+          bestScore = score;
+          best = n;
+        }
+      }
+      return best;
+    }
+    return options[Math.floor(Math.random() * options.length)];
+  }
+
+  checkWebTrap() {
+    let best = null, bd = Infinity;
+    for (const s of userSilks) {
+      const hit = s.distanceTo(this.x, this.y);
+      if (hit.d < bd) { bd = hit.d; best = hit; }
+    }
+
+    if (best && bd < 13) {
+      this.trapped = true;
+      this.trapX = best.x;
+      this.trapY = best.y;
+      this.trapPower = clamp(1 - bd / 13, 0, 1);
+      if (Math.random() < 0.05) ripples.push(new Ripple(this.trapX, this.trapY, "white"));
+    } else {
+      this.trapped = false;
+      this.trapPower = 0;
+    }
+  }
+
+  update(dt) {
+    this.checkWebTrap();
+
+    const a = this.currentNode;
+    const b = this.nextNode || a;
+    const seg = Math.max(24, dist(a.x, a.y, b.x, b.y));
+
+    let fearBoost = 1;
+    if (spider) {
+      const d = dist(this.x, this.y, spider.x, spider.y);
+      if (d < 220) fearBoost = 1 + (1 - d / 220) * 1.25;
+    }
+
+    let trapSlow = this.trapped ? lerp(1, 0.08, this.trapPower) : 1;
+    this.progress += (this.speed * fearBoost * trapSlow * dt) / seg;
+
+    if (this.progress >= 1) {
+      this.progress = 0;
+      this.prevNode = this.currentNode;
+      this.currentNode = this.nextNode;
+      this.nextNode = this.chooseNext();
+    }
+
+    const u = ease(this.progress);
+    const tx = lerp(a.x, b.x, u);
+    const ty = lerp(a.y, b.y, u);
+
+    if (this.trapped) {
+      this.x = lerp(tx, this.trapX, 0.58 * this.trapPower);
+      this.y = lerp(ty, this.trapY, 0.58 * this.trapPower);
+    } else {
+      this.x = tx;
+      this.y = ty;
+    }
+  }
+
+  draw(t) {
+    const bob = Math.sin(t * 0.008 + this.phase) * 2.0;
+    const pulse = 1 + Math.sin(t * 0.013 + this.phase) * 0.1;
+
+    ctx.save();
+    ctx.translate(this.x, this.y + bob);
+
+    if (this.trapped) {
+      ctx.beginPath();
+      ctx.arc(0, 0, this.size * 1.7, 0, TAU);
+      ctx.strokeStyle = "rgba(235, 245, 248, 0.42)";
+      ctx.lineWidth = 1.15;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-this.size * 1.5, -this.size);
+      ctx.lineTo(this.size * 1.5, this.size);
+      ctx.moveTo(this.size * 1.5, -this.size);
+      ctx.lineTo(-this.size * 1.5, this.size);
+      ctx.strokeStyle = "rgba(235, 245, 248, 0.35)";
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
+    }
+
+    ctx.beginPath();
+    ctx.ellipse(0, 0, this.size * pulse, this.size * 0.68 * pulse, 0, 0, TAU);
+    ctx.fillStyle = this.trapped ? "#d70000" : "#ae0000";
+    ctx.fill();
+    ctx.strokeStyle = this.trapped ? "#ffd0d0" : "#ff8d8d";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(-this.size * 0.35, -this.size * 0.05, this.size * 0.28, 0, TAU);
+    ctx.fillStyle = "#ff2f2f";
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(this.size * 0.35, this.size * 0.05, this.size * 0.16, 0, TAU);
+    ctx.fillStyle = "#ffd6d6";
+    ctx.fill();
+
+    ctx.strokeStyle = "rgba(255, 115, 115, 0.86)";
+    ctx.lineWidth = 1;
+    for (let i = -1; i <= 1; i++) {
+      ctx.beginPath();
+      ctx.moveTo(-2, i * 2);
+      ctx.lineTo(-this.size - 5, i * 4 - 2);
+      ctx.moveTo(2, i * 2);
+      ctx.lineTo(this.size + 5, i * 4 + 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+}
+
+class Spider {
+  constructor() {
+    this.x = W * 0.5;
+    this.y = H * 0.5;
+    this.currentNode = nearestNeuron(this.x, this.y);
+    this.prevNode = null;
+    this.nextNode = this.pickNextNode();
+    this.progress = 0;
+    this.angle = 0;
+    this.targetAngle = 0;
+    this.bodySpeed = 116;
+    this.attackCooldown = 0;
+    this.attackState = 0;
+    this.attackTimer = 0;
+    this.attackTarget = null;
+    this.lastWebTime = 0;
+    this.lastTrailX = this.x;
+    this.lastTrailY = this.y;
+    this.cycleHz = 2.75;
+    this.swingDuty = 0.34;
+
+    this.hairs = [];
+    for (let i = 0; i < 98; i++) {
+      this.hairs.push({
+        x: rand(-36, 38),
+        y: rand(-23, 23),
+        a: rand(0, TAU),
+        l: rand(2, 5)
+      });
+    }
+
+    this.legs = [
+      { side:-1, phase:0.00, anchor:{x:24,y:-13}, neutral:{x:63,y:-62} },
+      { side:-1, phase:0.50, anchor:{x:12,y:-16}, neutral:{x:31,y:-78} },
+      { side:-1, phase:0.00, anchor:{x:-5,y:-15}, neutral:{x:-11,y:-73} },
+      { side:-1, phase:0.50, anchor:{x:-21,y:-11}, neutral:{x:-50,y:-56} },
+
+      { side: 1, phase:0.50, anchor:{x:24,y:13}, neutral:{x:63,y:62} },
+      { side: 1, phase:0.00, anchor:{x:12,y:16}, neutral:{x:31,y:78} },
+      { side: 1, phase:0.50, anchor:{x:-5,y:15}, neutral:{x:-11,y:73} },
+      { side: 1, phase:0.00, anchor:{x:-21,y:11}, neutral:{x:-50,y:56} }
+    ];
+
+    for (const leg of this.legs) {
+      const p = this.localToWorld(leg.neutral.x, leg.neutral.y);
+      leg.footX = p.x; leg.footY = p.y;
+      leg.fromX = p.x; leg.fromY = p.y;
+      leg.targetX = p.x; leg.targetY = p.y;
+      leg.z = 0;
+      leg.swinging = false;
+      leg.node = nearestNeuron(p.x, p.y, 100);
+      leg.offsetX = leg.node ? p.x - leg.node.x : 0;
+      leg.offsetY = leg.node ? p.y - leg.node.y : 0;
+    }
+  }
+
+  localToWorld(lx, ly) {
+    const r = rotate(lx, ly, this.angle);
+    return { x: this.x + r.x, y: this.y + r.y };
+  }
+
+  getTargetPrey() {
+    let best = null, bestScore = Infinity;
+    for (const p of preys) {
+      const d = dist(this.x, this.y, p.x, p.y);
+      let score = d;
+      if (p.trapped) score -= 170;
+      if (score < bestScore) { bestScore = score; best = p; }
+    }
+    return best;
+  }
+
+  pickNextNode() {
+    if (!this.currentNode) return neurons[Math.floor(Math.random() * neurons.length)];
+    const target = this.getTargetPrey();
+    const ns = connectedNeighbors(this.currentNode);
+    if (!ns.length) return this.currentNode;
+    if (!target) return ns[Math.floor(Math.random() * ns.length)];
+
+    let best = ns[0], bestScore = Infinity;
+    for (const n of ns) {
+      let score = dist(n.x, n.y, target.x, target.y);
+      if (n === this.prevNode) score += 45;
+      if (target.trapped) score -= 30;
+
+      const futureAngle = Math.atan2(n.y - this.currentNode.y, n.x - this.currentNode.x);
+      let da = Math.abs(futureAngle - this.angle);
+      da = Math.min(da, TAU - da);
+      score += da * 10;
+
+      if (score < bestScore) { bestScore = score; best = n; }
+    }
+    return best;
+  }
+
+  desiredFootTarget(leg) {
+    const target = this.localToWorld(leg.neutral.x + 18, leg.neutral.y);
+    const node = nearestNeuron(target.x, target.y, 105);
+    if (node) {
+      return {
+        x: lerp(target.x, node.x, 0.74),
+        y: lerp(target.y, node.y, 0.74),
+        node,
+        offsetX: target.x - node.x,
+        offsetY: target.y - node.y
+      };
+    }
+    return { x: target.x, y: target.y, node: null, offsetX: 0, offsetY: 0 };
+  }
+
+  updateLegs(timeSec) {
+    const speedFactor = this.attackState ? 1.72 : 1;
+    for (const leg of this.legs) {
+      const cycle = (timeSec * this.cycleHz * speedFactor + leg.phase) % 1;
+      const isSwing = cycle < this.swingDuty;
+
+      if (isSwing && !leg.swinging) {
+        leg.swinging = true;
+        leg.fromX = leg.footX; leg.fromY = leg.footY;
+        const target = this.desiredFootTarget(leg);
+        leg.targetX = target.x; leg.targetY = target.y;
+        leg.node = target.node;
+        leg.offsetX = target.offsetX; leg.offsetY = target.offsetY;
+      }
+
+      if (isSwing) {
+        const u = ease(cycle / this.swingDuty);
+        const lift = Math.sin(u * Math.PI);
+        const sideVec = rotate(0, leg.side, this.angle);
+
+        leg.footX = lerp(leg.fromX, leg.targetX, u) + sideVec.x * 7.8 * lift;
+        leg.footY = lerp(leg.fromY, leg.targetY, u) + sideVec.y * 7.8 * lift;
+        leg.z = lift;
+      } else {
+        leg.swinging = false;
+        leg.z = 0;
+        if (leg.node) {
+          const tx = leg.node.x + leg.offsetX * 0.18;
+          const ty = leg.node.y + leg.offsetY * 0.18;
+          leg.footX = lerp(leg.footX, tx, 0.148);
+          leg.footY = lerp(leg.footY, ty, 0.148);
+        }
+      }
+    }
+  }
+
+  shootWeb(target, t) {
+    if (!target) return;
+    if (t - this.lastWebTime < 300) return;
+    this.lastWebTime = t;
+
+    const mouth = this.localToWorld(41, 0);
+    spiderSilks.push(new SpiderSilk(mouth.x, mouth.y, target.x, target.y, 0.44, true));
+    for (let i = 0; i < 6; i++) {
+      particles.push(new Particle(target.x + rand(-5, 5), target.y + rand(-5, 5), "white"));
+    }
+  }
+
+  leaveTrail() {
+    const d = dist(this.x, this.y, this.lastTrailX, this.lastTrailY);
+    if (d > 34) {
+      spiderSilks.push(new SpiderSilk(this.lastTrailX, this.lastTrailY, this.x, this.y, 2.9, true));
+      this.lastTrailX = this.x;
+      this.lastTrailY = this.y;
+    }
+  }
+
+  startAttack(target) {
+    if (!target || this.attackCooldown > 0 || this.attackState) return;
+
+    this.attackState = 1;
+    this.attackTimer = 0;
+    this.attackTarget = target;
+    this.attackStartX = this.x;
+    this.attackStartY = this.y;
+    this.attackEndX = target.x;
+    this.attackEndY = target.y;
+    this.attackCooldown = target.trapped ? 0.72 : 1.08;
+    ripples.push(new Ripple(this.x, this.y, "blue"));
+    for (let i = 0; i < 10; i++) particles.push(new Particle(this.x, this.y, "blue"));
+  }
+
+  updateAttack(dt, time) {
+    if (!this.attackState) return false;
+
+    this.attackTimer += dt;
+    const target = this.attackTarget;
+    if (!target) { this.attackState = 0; return false; }
+
+    this.attackEndX = lerp(this.attackEndX, target.x, 0.25);
+    this.attackEndY = lerp(this.attackEndY, target.y, 0.25);
+
+    const duration = target.trapped ? 0.23 : 0.29;
+    const u = clamp(this.attackTimer / duration, 0, 1);
+    const jump = Math.sin(u * Math.PI) * 20;
+
+    this.x = lerp(this.attackStartX, this.attackEndX, ease(u));
+    this.y = lerp(this.attackStartY, this.attackEndY, ease(u)) - jump;
+
+    this.targetAngle = Math.atan2(target.y - this.y, target.x - this.x);
+    let da = this.targetAngle - this.angle;
+    while (da > Math.PI) da -= TAU;
+    while (da < -Math.PI) da += TAU;
+    this.angle += da * 0.28;
+
+    this.updateLegs(time * 0.001);
+
+    if (u >= 1) {
+      const d = dist(this.x, this.y, target.x, target.y);
+      if (d < 30) {
+        createRedBurst(target.x, target.y);
+        target.spawn();
+        this.currentNode = nearestNeuron(this.x, this.y);
+        this.nextNode = this.pickNextNode();
+        this.progress = 0;
+      }
+      this.attackState = 0;
+      this.attackTarget = null;
+    }
+    return true;
+  }
+
+  update(dt, time) {
+    this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+    const target = this.getTargetPrey();
+
+    if (target) {
+      const d = dist(this.x, this.y, target.x, target.y);
+      if (d < 200 || target.trapped) this.shootWeb(target, time);
+      if ((target.trapped && d < 135) || d < 88) this.startAttack(target);
+    }
+
+    if (this.updateAttack(dt, time)) {
+      this.leaveTrail();
+      return;
+    }
+
+    if (!this.currentNode) this.currentNode = nearestNeuron(this.x, this.y);
+    if (!this.nextNode) this.nextNode = this.pickNextNode();
+
+    const a = this.currentNode;
+    const b = this.nextNode || a;
+    const seg = Math.max(28, dist(a.x, a.y, b.x, b.y));
+    const targetD = target ? dist(this.x, this.y, target.x, target.y) : 999;
+
+    let chaseBoost = target ? clamp(1.34 - targetD / 470, 0, 0.44) : 0;
+    if (target && target.trapped) chaseBoost += 0.24;
+
+    this.progress += ((this.bodySpeed * (1 + chaseBoost)) * dt) / seg;
+
+    if (this.progress >= 1) {
+      this.progress = 0;
+      this.prevNode = this.currentNode;
+      this.currentNode = this.nextNode;
+      this.nextNode = this.pickNextNode();
+    }
+
+    const u = ease(this.progress);
+    this.x = lerp(a.x, b.x, u);
+    this.y = lerp(a.y, b.y, u);
+    this.targetAngle = Math.atan2(b.y - a.y, b.x - a.x);
+
+    let da = this.targetAngle - this.angle;
+    while (da > Math.PI) da -= TAU;
+    while (da < -Math.PI) da += TAU;
+    this.angle += da * 0.118;
+
+    this.updateLegs(time * 0.001);
+    this.leaveTrail();
+  }
+
+  drawLeg(leg) {
+    const anchor = this.localToWorld(leg.anchor.x, leg.anchor.y);
+    const foot = { x: leg.footX, y: leg.footY };
+
+    const dx = foot.x - anchor.x;
+    const dy = foot.y - anchor.y;
+    const outward = rotate(0, leg.side, this.angle);
+    const lift = leg.z * 7.8;
+
+    const p1 = {
+      x: anchor.x + dx * 0.17 + outward.x * 15,
+      y: anchor.y + dy * 0.17 + outward.y * 15 - lift
+    };
+    const p2 = {
+      x: anchor.x + dx * 0.43 + outward.x * 33,
+      y: anchor.y + dy * 0.43 + outward.y * 33 - lift * 1.05
+    };
+    const p3 = {
+      x: anchor.x + dx * 0.72 + outward.x * 17,
+      y: anchor.y + dy * 0.72 + outward.y * 17 - lift * 0.55
+    };
+
+    const pts = [anchor, p1, p2, p3, foot];
+    const widths = [5.3, 4.5, 3.45, 2.4];
+
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    for (let i = 0; i < pts.length - 1; i++) {
+      ctx.beginPath();
+      ctx.moveTo(pts[i].x, pts[i].y);
+      ctx.lineTo(pts[i + 1].x, pts[i + 1].y);
+      ctx.strokeStyle = leg.z > 0.08 ? "#0e78c4" : "#095da3";
+      ctx.lineWidth = widths[i] - leg.z * 0.35;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(pts[i].x, pts[i].y);
+      ctx.lineTo(pts[i + 1].x, pts[i + 1].y);
+      ctx.strokeStyle = "rgba(170, 230, 255, 0.32)";
+      ctx.lineWidth = Math.max(0.8, widths[i] * 0.22);
+      ctx.stroke();
+    }
+
+    for (const j of [p1, p2, p3]) {
+      ctx.beginPath();
+      ctx.arc(j.x, j.y, 2.75, 0, TAU);
+      ctx.fillStyle = "#1490e6";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(205, 245, 255, 0.42)";
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+    }
+
+    ctx.beginPath();
+    ctx.arc(foot.x, foot.y, leg.z > 0.05 ? 2.2 : 3.2, 0, TAU);
+    ctx.fillStyle = leg.z > 0.05 ? "#40b9ff" : "#0b8ce3";
+    ctx.fill();
+    ctx.strokeStyle = "#c7f3ff";
+    ctx.lineWidth = 0.75;
+    ctx.stroke();
+  }
+
+  drawShadow() {
+    ctx.save();
+    ctx.globalAlpha = 0.37;
+    ctx.beginPath();
+    ctx.ellipse(this.x - 4, this.y + 20, 50, 14, this.angle, 0, TAU);
+    ctx.fillStyle = "#000";
+    ctx.fill();
+    ctx.restore();
+  }
+
+  drawBody(time) {
+    const bob = Math.sin(time * 0.008) * 1.2;
+
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.rotate(this.angle);
+
+    const abdGrad = ctx.createRadialGradient(-22, -4, 2, -18, 0, 36);
+    abdGrad.addColorStop(0, "#69d7ff");
+    abdGrad.addColorStop(0.4, "#1e9ef0");
+    abdGrad.addColorStop(0.75, "#0960b4");
+    abdGrad.addColorStop(1, "#06376c");
+
+    ctx.beginPath();
+    ctx.ellipse(-18, bob, 30, 21.5, 0.05, 0, TAU);
+    ctx.fillStyle = abdGrad;
+    ctx.fill();
+    ctx.strokeStyle = "#b7f0ff";
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(-18, bob, 20, 14.5, 0.05, 0, TAU);
+    ctx.strokeStyle = "rgba(210, 245, 255, 0.34)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(-2, bob);
+    ctx.lineTo(5, bob * 0.45);
+    ctx.strokeStyle = "#0a3f7d";
+    ctx.lineWidth = 6;
+    ctx.stroke();
+
+    const headGrad = ctx.createRadialGradient(16, -3, 2, 18, 0, 25);
+    headGrad.addColorStop(0, "#7ae4ff");
+    headGrad.addColorStop(0.45, "#1fa7ff");
+    headGrad.addColorStop(0.85, "#0d6cc7");
+    headGrad.addColorStop(1, "#08417f");
+
+    ctx.beginPath();
+    ctx.ellipse(18, bob * 0.5, 21.5, 15.2, 0.02, 0, TAU);
+    ctx.fillStyle = headGrad;
+    ctx.fill();
+    ctx.strokeStyle = "#cef6ff";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    const eyes = [
+      [31,-5.5,2.2],[34,-2.2,1.8],[34,2.2,1.8],[31,5.5,2.2],
+      [26,-4,1.5],[26,4,1.5],[23,-1.9,1.25],[23,1.9,1.25]
+    ];
+
+    for (const [ex, ey, er] of eyes) {
+      ctx.beginPath();
+      ctx.arc(ex, ey + bob * 0.35, er, 0, TAU);
+      ctx.fillStyle = "#e9fcff";
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(ex + er * 0.25, ey + bob * 0.35, er * 0.42, 0, TAU);
+      ctx.fillStyle = "#0b5f9f";
+      ctx.fill();
+    }
+
+    ctx.beginPath();
+    ctx.moveTo(32, -8 + bob * 0.35);
+    ctx.lineTo(41, -14 + bob * 0.35);
+    ctx.moveTo(32, 8 + bob * 0.35);
+    ctx.lineTo(41, 14 + bob * 0.35);
+    ctx.strokeStyle = "#8ce8ff";
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+
+    for (const h of this.hairs) {
+      const inAbdomen =
+        ((h.x + 18) * (h.x + 18)) / (30 * 30) +
+        (h.y * h.y) / (21.5 * 21.5) < 1;
+
+      const inHead =
+        ((h.x - 18) * (h.x - 18)) / (21.5 * 21.5) +
+        (h.y * h.y) / (15.2 * 15.2) < 1;
+
+      if (inAbdomen || inHead) {
+        ctx.beginPath();
+        ctx.moveTo(h.x, h.y + bob * 0.25);
+        ctx.lineTo(
+          h.x + Math.cos(h.a) * h.l,
+          h.y + Math.sin(h.a) * h.l + bob * 0.25
+        );
+        ctx.strokeStyle = "rgba(215, 250, 255, 0.18)";
+        ctx.lineWidth = 0.68;
+        ctx.stroke();
+      }
+    }
+
+    const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 48);
+    glow.addColorStop(0, "rgba(70, 190, 255, 0.08)");
+    glow.addColorStop(1, "rgba(70, 190, 255, 0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 48, 0, TAU);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  drawTargetLine() {
+    const target = this.getTargetPrey();
+    if (!target) return;
+    ctx.beginPath();
+    ctx.moveTo(this.x, this.y);
+    ctx.lineTo(target.x, target.y);
+    ctx.strokeStyle = target.trapped
+      ? "rgba(80, 200, 255, 0.16)"
+      : "rgba(80, 200, 255, 0.07)";
+    ctx.lineWidth = target.trapped ? 1.4 : 1;
+    ctx.stroke();
+  }
+
+  draw(time) {
+    this.drawShadow();
+    for (const leg of this.legs) this.drawLeg(leg);
+    this.drawBody(time);
+    this.drawTargetLine();
+  }
+}
+
+function createRedBurst(x, y) {
+  for (let i = 0; i < 38; i++) {
+    particles.push(new Particle(x + rand(-5, 5), y + rand(-5, 5), "red"));
+  }
+  ripples.push(new Ripple(x, y, "white"));
+}
+
+function applySilkTensionToNeurons() {
+  for (const s of userSilks) {
+    const midX = (s.x1 + s.x2) * 0.5;
+    const midY = (s.y1 + s.y2) * 0.5;
+    const n = nearestNeuron(midX, midY, 65);
+    if (!n) continue;
+
+    const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len, ny = dx / len;
+    const wave = Math.sin(performance.now() * 0.004 + s.phase) * 0.22;
+    n.pushX += nx * wave;
+    n.pushY += ny * wave;
+  }
+}
+
+function buildScene() {
+  neurons.length = 0;
+  edges.length = 0;
+  pulses.length = 0;
+  preys.length = 0;
+  particles.length = 0;
+  ripples.length = 0;
+  userSilks.length = 0;
+  spiderSilks.length = 0;
+  stars.length = 0;
+  atmosphere.length = 0;
+
+  const cols = Math.max(12, Math.floor(W / 92));
+  const rows = Math.max(8, Math.floor(H / 82));
+  const mx = 62, my = 54;
+
+  let id = 0;
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      const x = mx + (i / Math.max(1, cols - 1)) * (W - mx * 2) + rand(-30, 30);
+      const y = my + (j / Math.max(1, rows - 1)) * (H - my * 2) + rand(-30, 30);
+      neurons.push(new Neuron(x, y, id++, i, j));
+    }
+  }
+
+  for (const a of neurons) {
+    const near = neurons
+      .filter(n => n !== a)
+      .map(n => ({ node: n, d: dist(a.x, a.y, n.x, n.y) }))
+      .sort((p, q) => p.d - q.d)
+      .slice(0, 7);
+
+    for (const item of near) {
+      if (item.d < 194 && Math.random() < 0.77) addEdge(a, item.node, false);
+    }
+  }
+
+  for (let i = 0; i < Math.floor(neurons.length * 0.38); i++) {
+    const a = neurons[Math.floor(Math.random() * neurons.length)];
+    const b = neurons[Math.floor(Math.random() * neurons.length)];
+    const d = dist(a.x, a.y, b.x, b.y);
+    if (d > 170 && d < 350) addEdge(a, b, true);
+  }
+
+  const preyCount = clamp(Math.floor((W * H) / 122000), 6, 13);
+  for (let i = 0; i < preyCount; i++) preys.push(new Prey());
+
+  const starCount = clamp(Math.floor((W * H) / 15000), 50, 150);
+  for (let i = 0; i < starCount; i++) stars.push(new Star());
+
+  for (let i = 0; i < 8; i++) atmosphere.push(new AtmosphereBlob());
+
+  spider = new Spider();
+}
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth;
+  H = window.innerHeight;
+
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  canvas.style.width = W + "px";
+  canvas.style.height = H + "px";
+
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  buildScene();
+}
+
+window.addEventListener("resize", resize);
+
+canvas.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  const now = performance.now();
+
+  if (now - lastTapTime < 280) {
+    userSilks.length = 0;
+    ripples.push(new Ripple(e.clientX, e.clientY, "white"));
+  }
+  lastTapTime = now;
+
+  canvas.setPointerCapture(e.pointerId);
+
+  pointers.set(e.pointerId, {
+    x: e.clientX,
+    y: e.clientY,
+    lastX: e.clientX,
+    lastY: e.clientY,
+    created: 0
+  });
+
+  ripples.push(new Ripple(e.clientX, e.clientY, "blue"));
+}, { passive: false });
+
+canvas.addEventListener("pointermove", e => {
+  e.preventDefault();
+  const p = pointers.get(e.pointerId);
+  if (!p) return;
+
+  const x = e.clientX;
+  const y = e.clientY;
+  const d = dist(x, y, p.lastX, p.lastY);
+
+  if (d > 9) {
+    userSilks.push(new UserSilk(p.lastX, p.lastY, x, y, clamp(d / 55, 0.5, 1.45)));
+    p.lastX = x;
+    p.lastY = y;
+    p.created++;
+
+    if (p.created % 4 === 0) ripples.push(new Ripple(x, y, "white"));
+
+    const n = nearestNeuron(x, y, 90);
+    if (n) {
+      const a = Math.atan2(n.y - y, n.x - x);
+      n.pushX += Math.cos(a) * 8;
+      n.pushY += Math.sin(a) * 8;
+    }
+  }
+
+  p.x = x;
+  p.y = y;
+}, { passive: false });
+
+canvas.addEventListener("pointerup", e => {
+  e.preventDefault();
+  pointers.delete(e.pointerId);
+}, { passive: false });
+
+canvas.addEventListener("pointercancel", e => {
+  e.preventDefault();
+  pointers.delete(e.pointerId);
+}, { passive: false });
+
+function drawBackground(t) {
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#020407";
+  ctx.fillRect(0, 0, W, H);
+
+  for (const blob of atmosphere) {
+    blob.update(t);
+    blob.draw();
+  }
+
+  for (const s of stars) {
+    s.draw();
+  }
+
+  ctx.save();
+  ctx.globalAlpha = 0.12;
+  ctx.strokeStyle = "#12222d";
+  ctx.lineWidth = 1;
+
+  const spacing = 42;
+  const dx = Math.sin(t * 0.00018) * 10;
+  const dy = Math.cos(t * 0.0002) * 10;
+
+  for (let x = -spacing; x < W + spacing; x += spacing) {
+    ctx.beginPath();
+    ctx.moveTo(x + dx, 0);
+    ctx.lineTo(x + dx, H);
+    ctx.stroke();
+  }
+
+  for (let y = -spacing; y < H + spacing; y += spacing) {
+    ctx.beginPath();
+    ctx.moveTo(0, y + dy);
+    ctx.lineTo(W, y + dy);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawNetwork(t) {
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  for (const e of edges) {
+    const c = edgeControl(e, t);
+    ctx.beginPath();
+    ctx.moveTo(e.a.x, e.a.y);
+    ctx.quadraticCurveTo(c.x, c.y, e.b.x, e.b.y);
+
+    if (e.dash) {
+      ctx.setLineDash([4, 9]);
+      ctx.strokeStyle = "rgba(120, 150, 165, 0.30)";
+    } else if (e.longEdge) {
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(85, 110, 125, 0.24)";
+    } else {
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "rgba(145, 170, 182, 0.40)";
+    }
+
+    ctx.lineWidth = e.width;
+    ctx.stroke();
+  }
+
+  ctx.setLineDash([]);
+  for (const n of neurons) n.draw(t);
+  ctx.restore();
+}
+
+function spawnPulses() {
+  if (pulses.length > 125) return;
+  if (Math.random() < 0.55 && edges.length) {
+    const e = edges[Math.floor(Math.random() * edges.length)];
+    pulses.push(new Pulse(e));
+  }
+}
+
+function updateAndDrawPulses(t) {
+  spawnPulses();
+  for (let i = pulses.length - 1; i >= 0; i--) {
+    const p = pulses[i];
+    p.update();
+    p.draw(t);
+    if (p.life <= 0) pulses.splice(i, 1);
+  }
+}
+
+function updateAndDrawSilks(dt, t) {
+  for (const s of userSilks) {
+    s.update(dt);
+    s.draw(t);
+  }
+  for (let i = spiderSilks.length - 1; i >= 0; i--) {
+    const s = spiderSilks[i];
+    s.update(dt);
+    s.draw(t);
+    if (s.life <= 0) spiderSilks.splice(i, 1);
+  }
+}
+
+function updateAndDrawParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.update(dt);
+    p.draw();
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+}
+
+function updateAndDrawRipples(dt) {
+  for (let i = ripples.length - 1; i >= 0; i--) {
+    const r = ripples[i];
+    r.update(dt);
+    r.draw();
+    if (r.life <= 0) ripples.splice(i, 1);
+  }
+}
+
+function updateStars(dt) {
+  for (const s of stars) s.update(dt);
+}
+
+function animate(now) {
+  requestAnimationFrame(animate);
+
+  const dt = Math.min(0.033, (now - lastTime) / 1000);
+  lastTime = now;
+
+  updateStars(dt);
+  drawBackground(now);
+
+  applySilkTensionToNeurons();
+
+  for (const n of neurons) n.update(now, dt);
+  drawNetwork(now);
+  updateAndDrawPulses(now);
+  updateAndDrawSilks(dt, now);
+
+  for (const prey of preys) {
+    prey.update(dt);
+    prey.draw(now);
+  }
+
+  updateAndDrawRipples(dt);
+
+  if (spider) {
+    spider.update(dt, now);
+    spider.draw(now);
+  }
+
+  updateAndDrawParticles(dt);
+
+  for (const p of pointers.values()) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 7, 0, TAU);
+    ctx.strokeStyle = "rgba(200, 240, 255, 0.55)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 2.5, 0, TAU);
+    ctx.fillStyle = "rgba(220, 245, 255, 0.76)";
+    ctx.fill();
+  }
+}
+
+resize();
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
